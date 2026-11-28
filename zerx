@@ -19,53 +19,29 @@ mkdir "%DEST%" 2>nul
 
 set "FOUND_COUNT=0"
 
-rem ------------------------------------------------------------
-rem Chromium-based browsers: Chrome, Edge, Brave, Chromium, etc.
-rem ------------------------------------------------------------
+echo ============================================
+echo SCANNING ALL FIXED DRIVES FOR BROWSER DATA
+echo ============================================
+echo This may take several minutes.
+echo.
 
-call :ADDBROWSER "%LOCALAPPDATA%GoogleChromeUser Data" "Chrome"
-call :ADDBROWSER "%LOCALAPPDATA%GoogleChrome BetaUser Data" "Chrome_Beta"
-call :ADDBROWSER "%LOCALAPPDATA%GoogleChrome SxSUser Data" "Chrome_Canary"
-call :ADDBROWSER "%LOCALAPPDATA%ChromiumUser Data" "Chromium"
-call :ADDBROWSER "%LOCALAPPDATA%MicrosoftEdgeUser Data" "Edge"
-call :ADDBROWSER "%LOCALAPPDATA%MicrosoftEdge BetaUser Data" "Edge_Beta"
-call :ADDBROWSER "%LOCALAPPDATA%MicrosoftEdge SxSUser Data" "Edge_Canary"
-call :ADDBROWSER "%LOCALAPPDATA%BraveSoftwareBrave-BrowserUser Data" "Brave"
-call :ADDBROWSER "%LOCALAPPDATA%BraveSoftwareBrave-Browser-BetaUser Data" "Brave_Beta"
-call :ADDBROWSER "%LOCALAPPDATA%BraveSoftwareBrave-Browser-NightlyUser Data" "Brave_Nightly"
-call :ADDBROWSER "%LOCALAPPDATA%VivaldiUser Data" "Vivaldi"
-call :ADDBROWSER "%LOCALAPPDATA%Opera SoftwareOpera StableUser Data" "Opera"
-
-rem Also scan common alternate locations for Chromium-style User Data folders.
-for /d %%D in ("%LOCALAPPDATA%*") do (
-    if exist "%%DUser Data" (
-        call :ADDBROWSER "%%DUser Data" "Auto_%%~nxD"
+for %%D in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do (
+    if exist "%%D:" (
+        echo Scanning drive %%D: ...
+        call :SCANDRIVE "%%D:"
     )
 )
 
-for /d %%D in ("%APPDATA%*") do (
-    if exist "%%DUser Data" (
-        call :ADDBROWSER "%%DUser Data" "Auto_Roaming_%%~nxD"
-    )
-)
-
-rem ------------------------------------------------------------
-rem Firefox: read every profile registered in profiles.ini
-rem ------------------------------------------------------------
-
-call :FINDFIREFOX "%APPDATA%MozillaFirefoxprofiles.ini"
-call :FINDFIREFOX "%LOCALAPPDATA%MozillaFirefoxprofiles.ini"
-
-rem Also scan the standard Firefox Profiles folder in case a profile
-rem exists but is not listed in profiles.ini.
-call :ADDBROWSER "%APPDATA%MozillaFirefox" "Firefox_Roaming"
-call :ADDBROWSER "%APPDATA%MozillaFirefoxProfiles" "Firefox_Profiles"
-call :ADDBROWSER "%LOCALAPPDATA%MozillaFirefox" "Firefox_Local"
+echo.
+echo Scan complete.
+echo Found !FOUND_COUNT! browser profile locations.
+echo.
 
 if %FOUND_COUNT% EQU 0 (
     echo No browser profiles were found.
     echo Backup folder created but left empty:
     echo %DEST%
+    pause
     exit /b 1
 )
 
@@ -73,47 +49,98 @@ call :SENDOUTPUT
 
 exit /b 0
 
-:ADDBROWSER
-if not exist "%~1" exit /b 0
+:SCANDRIVE
+set "SCAN_DRIVE=%~1"
 
-set /a FOUND_COUNT+=1
-set "BROWSER_NAME=%~2"
-set "BROWSER_NAME=!BROWSER_NAME: =_!"
+rem ------------------------------------------------------------
+rem Find Chromium-style browser User Data folders.
+rem A valid Chromium User Data folder normally contains Local State.
+rem ------------------------------------------------------------
 
-echo Found browser data: %~1
-robocopy "%~1" "%DEST%!BROWSER_NAME!" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /LOG+:"%DEST%\backup.log"
-exit /b 0
+for /f "usebackq delims=" %%P in (`dir /s /b /ad "%SCAN_DRIVE%" 2^>nul ^| findstr /i /e "\\User Data"`) do (
+    if exist "%%PLocal State" (
+        if /i not "%%P"=="%DEST%" (
+            call :ADDBROWSER "%%P"
+        )
+    )
+)
 
-:FINDFIREFOX
-if not exist "%~1" exit /b 0
+rem ------------------------------------------------------------
+rem Find Firefox profiles listed in profiles.ini.
+rem ------------------------------------------------------------
 
-for /f "usebackq tokens=1,2 delims==" %%A in (`type "%~1"`) do (
-    if /i "%%A"=="Path" (
-        call :ADDFIREFOXPROFILE "%~dp1" "%%B"
+for /f "usebackq delims=" %%F in (`dir /s /b /a-d "%SCAN_DRIVE%profiles.ini" 2^>nul ^| findstr /i /e "\\Mozilla\\Firefox\\profiles.ini"`) do (
+    call :READFIREFOXINI "%%F"
+)
+
+rem ------------------------------------------------------------
+rem Find Firefox Profiles folders even if profiles.ini is missing.
+rem ------------------------------------------------------------
+
+for /f "usebackq delims=" %%P in (`dir /s /b /ad "%SCAN_DRIVE%" 2^>nul ^| findstr /i /e "\\Mozilla\\Firefox\\Profiles"`) do (
+    if /i not "%%P"=="%DEST%" (
+        call :ADDFIREFOXPROFILE "%%P"
     )
 )
 
 exit /b 0
 
-:ADDFIREFOXPROFILE
+:READFIREFOXINI
+if not exist "%~1" exit /b 0
+
+for /f "usebackq tokens=1,2 delims==" %%A in (`type "%~1"`) do (
+    if /i "%%A"=="Path" (
+        call :RESOLVEFIREFOXPROFILE "%~dp1" "%%B"
+    )
+)
+
+exit /b 0
+
+:RESOLVEFIREFOXPROFILE
 set "FFBASE=%~1"
 set "FFREL=%~2"
 
-rem Remove a leading ./ if present.
 if "!FFREL:~0,2!"=="./" set "FFREL=!FFREL:~2!"
 
-set "FFPATH=!FFBASE!!FFREL!"
+if "!FFREL:~1,1!"==":" (
+    set "FFPATH=!FFREL!"
+) else (
+    set "FFPATH=!FFBASE!!FFREL!"
+)
 
 if not exist "!FFPATH!" exit /b 0
 
-set /a FOUND_COUNT+=1
-set "FFNAME=Firefox_!FFREL!"
-set "FFNAME=!FFNAME:/=_!"
-set "FFNAME=!FFNAME:=_!"
-set "FFNAME=!FFNAME: =_!"
+call :ADDFIREFOXPROFILE "!FFPATH!"
+exit /b 0
 
-echo Found Firefox profile: !FFPATH!
-robocopy "!FFPATH!" "%DEST%!FFNAME!" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /LOG+:"%DEST%\backup.log"
+:ADDBROWSER
+if not exist "%~1" exit /b 0
+
+set /a FOUND_COUNT+=1
+set "BACKUP_NAME=ChromiumStyle_!FOUND_COUNT!"
+
+echo FOUND Chromium-style browser data:
+echo %~1
+echo.
+
+echo %~1>>"%DEST%\found_profiles.txt"
+
+robocopy "%~1" "%DEST%!BACKUP_NAME!" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /LOG+:"%DEST%\backup.log"
+exit /b 0
+
+:ADDFIREFOXPROFILE
+if not exist "%~1" exit /b 0
+
+set /a FOUND_COUNT+=1
+set "BACKUP_NAME=Firefox_Profile_!FOUND_COUNT!"
+
+echo FOUND Firefox profile:
+echo %~1
+echo.
+
+echo %~1>>"%DEST%\found_profiles.txt"
+
+robocopy "%~1" "%DEST%!BACKUP_NAME!" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /LOG+:"%DEST%\backup.log"
 exit /b 0
 
 :SENDOUTPUT
