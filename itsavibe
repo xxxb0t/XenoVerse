@@ -140,3 +140,316 @@ exit /b 0
 
 ======
 
+
+<#
+.SYNOPSIS
+    Finds a folder named "zbrc", compresses it, and uploads the ZIP archive
+    to a Discord webhook.
+
+.DESCRIPTION
+    Uses only Windows PowerShell 5.1 built-in functionality.
+    No external libraries, package managers, compilers, or third-party
+    modules are required.
+
+.NOTES
+    Edit $DiscordWebhookUrl before running.
+#>
+
+# ---------------------------------------------------------------------------
+# CONFIGURATION — EDIT THIS VALUE ONLY
+# ---------------------------------------------------------------------------
+
+$DiscordWebhookUrl = "https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN"
+
+$TargetFolderName = "zbrc"
+$MaxArchiveBytes = 8MB
+$UploadTimeoutSeconds = 120
+
+# ---------------------------------------------------------------------------
+
+$ErrorActionPreference = "Stop"
+
+function Find-TargetFolders {
+    <#
+    .SYNOPSIS
+        Finds directories named exactly $TargetFolderName on accessible drives.
+    #>
+
+    $foundFolders = @()
+
+    $driveRoots = Get-PSDrive -PSProvider FileSystem |
+        Select-Object -ExpandProperty Root
+
+    foreach ($driveRoot in $driveRoots) {
+        try {
+            $matches = Get-ChildItem `
+                -LiteralPath $driveRoot `
+                -Directory `
+                -Recurse `
+                -Force `
+                -ErrorAction SilentlyContinue |
+                Where-Object {
+                    $_.Name -eq $TargetFolderName
+                }
+
+            if ($matches) {
+                $foundFolders += $matches
+            }
+        }
+        catch {
+            # Skip drives or paths that cannot be read.
+            continue
+        }
+    }
+
+    return $foundFolders
+}
+
+function New-ZipArchive {
+    <#
+    .SYNOPSIS
+        Creates a uniquely named ZIP archive from the contents of a folder.
+    #>
+
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$SourceFolderPath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OutputDirectoryPath
+    )
+
+    $sourceFolder = Get-Item -LiteralPath $SourceFolderPath
+
+    $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $uniqueSuffix = [guid]::NewGuid().ToString("N").Substring(0, 8)
+
+    $archiveFileName = "{0}-{1}-{2}.zip" -f `
+        $sourceFolder.Name,
+        $timestamp,
+        $uniqueSuffix
+
+    $archivePath = Join-Path `
+        -Path $OutputDirectoryPath `
+        -ChildPath $archiveFileName
+
+    Compress-Archive `
+        -Path (Join-Path -Path $SourceFolderPath -ChildPath "*") `
+        -DestinationPath $archivePath `
+        -CompressionLevel Optimal `
+        -Force
+
+    return Get-Item -LiteralPath $archivePath
+}
+
+function New-DiscordMultipartBody {
+    <#
+    .SYNOPSIS
+        Builds a multipart/form-data HTTP body compatible with Discord webhooks.
+    #>
+
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Boundary,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Message,
+
+        [Parameter(Mandatory = $true)]
+        [System.IO.FileInfo]$ArchiveFile
+    )
+
+    $lineBreak = "`r`n"
+
+    $payloadJson = @{
+        username = "zbrc-handoff"
+        content  = $Message
+    } | ConvertTo-Json -Depth 5
+
+    $payloadJsonBytes = [System.Text.Encoding]::UTF8.GetBytes($payloadJson)
+
+    $archiveBytes = [System.IO.File]::ReadAllBytes($ArchiveFile.FullName)
+
+    $memoryStream = New-Object System.IO.MemoryStream
+
+    # payload_json part
+    $payloadHeader = (
+        "--$Boundary$lineBreak" +
+        'Content-Disposition: form-data; name="payload_json"' + $lineBreak +
+        "Content-Type: application/json" + $lineBreak +
+        $lineBreak
+    )
+
+    $payloadHeaderBytes = [System.Text.Encoding]::UTF8.GetBytes($payloadHeader)
+    $memoryStream.Write($payloadHeaderBytes, 0, $payloadHeaderBytes.Length)
+    $memoryStream.Write($payloadJsonBytes, 0, $payloadJsonBytes.Length)
+
+    $separatorBytes = [System.Text.Encoding]::UTF8.GetBytes($lineBreak)
+    $memoryStream.Write($separatorBytes, 0, $separatorBytes.Length)
+
+    # files[0] part
+    $fileHeader = (
+        "--$Boundary$lineBreak" +
+        'Content-Disposition: form-data; name="files[0]"; filename="' +
+        $ArchiveFile.Name + '"' + $lineBreak +
+        "Content-Type: application/zip" + $lineBreak +
+        $lineBreak
+    )
+
+    $fileHeaderBytes = [System.Text.Encoding]::UTF8.GetBytes($fileHeader)
+    $memoryStream.Write($fileHeaderBytes, 0, $fileHeaderBytes.Length)
+    $memoryStream.Write($archiveBytes, 0, $archiveBytes.Length)
+    $memoryStream.Write($separatorBytes, 0, $separatorBytes.Length)
+
+    # Final boundary
+    $finalBoundary = "--$Boundary--$lineBreak"
+    $finalBoundaryBytes = [System.Text.Encoding]::UTF8.GetBytes($finalBoundary)
+    $memoryStream.Write($finalBoundaryBytes, 0, $finalBoundaryBytes.Length)
+
+    $bodyBytes = $memoryStream.ToArray()
+    $memoryStream.Dispose()
+
+    return $bodyBytes
+}
+
+function Send-ArchiveToDiscord {
+    <#
+    .SYNOPSIS
+        Uploads a ZIP archive and message to a Discord webhook.
+    #>
+
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$WebhookUrl,
+
+        [Parameter(Mandatory = $true)]
+        [string]$SourceFolderPath,
+
+        [Parameter(Mandatory = $true)]
+        [System.IO.FileInfo]$ArchiveFile
+    )
+
+    $message = (
+        "Sent compressed folder: $SourceFolderPath`n" +
+        "Archive: $($ArchiveFile.Name)`n" +
+        "Archive size: $($ArchiveFile.Length) bytes"
+    )
+
+    $boundary = "----PowerShellBoundary" +
+        [guid]::NewGuid().ToString("N")
+
+    $bodyBytes = New-DiscordMultipartBody `
+        -Boundary $boundary `
+        -Message $message `
+        -ArchiveFile $ArchiveFile
+
+    try {
+        Invoke-RestMethod `
+            -Uri $WebhookUrl `
+            -Method Post `
+            -ContentType "multipart/form-data; boundary=$boundary" `
+            -Body $bodyBytes `
+            -TimeoutSec $UploadTimeoutSeconds |
+            Out-Null
+
+        Write-Host "Upload complete: archive sent."
+        return $true
+    }
+    catch {
+        $errorMessage = $_.Exception.Message
+
+        if ($_.Exception.Response) {
+            try {
+                $responseStream = $_.Exception.Response.GetResponseStream()
+                $reader = New-Object System.IO.StreamReader($responseStream)
+                $responseBody = $reader.ReadToEnd()
+                $reader.Dispose()
+
+                $errorMessage = "$errorMessage`n$responseBody"
+            }
+            catch {
+                # Preserve the original error message.
+            }
+        }
+
+        Write-Error "Upload failed: $errorMessage"
+        return $false
+    }
+}
+
+function Main {
+    if ($DiscordWebhookUrl -like "*YOUR_WEBHOOK_ID*") {
+        Write-Error "Discord webhook URL has not been configured. Edit `$DiscordWebhookUrl` at the top of the script."
+        return 1
+    }
+
+    $folders = Find-TargetFolders
+
+    if (-not $folders -or $folders.Count -eq 0) {
+        Write-Host "No folder named '$TargetFolderName' was found. Nothing was sent."
+        return 0
+    }
+
+    $folder = $folders[0]
+
+    Write-Host "Found folder:"
+    Write-Host $folder.FullName
+    Write-Host ""
+
+    $temporaryDirectoryName = "zbrc-handoff-" +
+        [guid]::NewGuid().ToString("N")
+
+    $temporaryDirectoryPath = Join-Path `
+        -Path $env:TEMP `
+        -ChildPath $temporaryDirectoryName
+
+    New-Item `
+        -ItemType Directory `
+        -Path $temporaryDirectoryPath `
+        -Force |
+        Out-Null
+
+    try {
+        $archiveFile = New-ZipArchive `
+            -SourceFolderPath $folder.FullName `
+            -OutputDirectoryPath $temporaryDirectoryPath
+
+        Write-Host "Created archive:"
+        Write-Host $archiveFile.FullName
+        Write-Host ("Size: {0:N0} bytes" -f $archiveFile.Length)
+        Write-Host ("Created: {0}" -f $archiveFile.LastWriteTime.ToString("o"))
+        Write-Host ""
+
+        if ($archiveFile.Length -gt $MaxArchiveBytes) {
+            Write-Error (
+                "Archive is too large to send: {0:N0} bytes exceeds limit of {1:N0} bytes." -f `
+                    $archiveFile.Length,
+                    $MaxArchiveBytes
+            )
+
+            return 1
+        }
+
+        $uploadSucceeded = Send-ArchiveToDiscord `
+            -WebhookUrl $DiscordWebhookUrl `
+            -SourceFolderPath $folder.FullName `
+            -ArchiveFile $archiveFile
+
+        if ($uploadSucceeded) {
+            return 0
+        }
+
+        return 1
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryDirectoryPath) {
+            Remove-Item `
+                -LiteralPath $temporaryDirectoryPath `
+                -Recurse `
+                -Force `
+                -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+exit (Main)
