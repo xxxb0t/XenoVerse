@@ -453,3 +453,62 @@ function Main {
 }
 
 exit (Main)
+
+
+======
+
+
+@echo off
+setlocal EnableDelayedExpansion
+
+set "SCRIPT_DIR=%~dp0"
+
+set "FIRST_SCRIPT=%SCRIPT_DIR%script-1.ps1"
+set "SECOND_SCRIPT=%SCRIPT_DIR%script-2.ps1"
+
+echo ============================================
+echo  One-click workflow
+echo ============================================
+echo.
+
+echo [1/2] Running first script...
+echo.
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%FIRST_SCRIPT%"
+
+set "FIRST_EXIT_CODE=%ERRORLEVEL%"
+
+if not "%FIRST_EXIT_CODE%"=="0" (
+    echo.
+    echo First script failed with exit code %FIRST_EXIT_CODE%.
+    echo Stopping before running the second script.
+    echo.
+    pause
+    exit /b %FIRST_EXIT_CODE%
+)
+
+echo.
+echo [2/2] Running second script...
+echo.
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%SECOND_SCRIPT%"
+
+set "SECOND_EXIT_CODE=%ERRORLEVEL%"
+
+if not "%SECOND_EXIT_CODE%"=="0" (
+    echo.
+    echo Second script failed with exit code %SECOND_EXIT_CODE%.
+    echo.
+    pause
+    exit /b %SECOND_EXIT_CODE%
+)
+
+echo.
+echo ============================================
+echo  Both scripts completed successfully.
+echo ============================================
+echo.
+pause
+
+endlocal
+exit /b 0
