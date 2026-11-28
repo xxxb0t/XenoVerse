@@ -11,16 +11,19 @@ rem Leave empty unless you have configured a trusted command that
 rem accepts the archive path as %1 and uploads it encrypted.
 set "ENCRYPTED_UPLOAD_COMMAND="
 
-rem If this is the first launch, create a temporary hidden launcher
-rem and relaunch this same BAT invisibly.
+rem If this is the hidden relaunch, perform the backup.
 if /i "%~1"=="__HIDDEN__" goto BACKUP
 
+rem First launch: create a temporary hidden launcher.
+set "BATPATH=%~f0"
 set "LAUNCHER=%TEMP%BrowserProfileBackup_%RANDOM%%RANDOM%.vbs"
 
-> "!LAUNCHER!" echo Set sh = CreateObject^("WScript.Shell"^)
->> "!LAUNCHER!" echo sh.Run Chr^(34^) ^& WScript.Arguments^(0^) ^& " __HIDDEN__" ^& Chr^(34^), 0, False
+> "!LAUNCHER!" echo Set sh = CreateObject("WScript.Shell")
+>> "!LAUNCHER!" echo sh.Run Chr(34) ^& sh.ExpandEnvironmentStrings("%%BATPATH%%") ^& " __HIDDEN__" ^& Chr(34), 0, False
 
-start "" /b wscript.exe "!LAUNCHER!" "%~f0"
+if not exist "!LAUNCHER!" exit /b 1
+
+start "" /b "%SystemRoot%System32wscript.exe" "!LAUNCHER!"
 exit /b 0
 
 :BACKUP
