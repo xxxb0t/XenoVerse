@@ -22,7 +22,7 @@ set "LAUNCHER=%TEMP%BrowserProfileBackup_%RANDOM%%RANDOM%.vbs"
 
 if not exist "!LAUNCHER!" exit /b 1
 
-start "" "%SystemRoot%System32wscript.exe" "!LAUNCHER!" "%~f0"
+start "" wscript.exe "!LAUNCHER!" "%~f0"
 exit /b 0
 
 :BACKUP
